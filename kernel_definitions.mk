@@ -65,9 +65,11 @@ ifeq ($(KERNEL_TARGET),)
 INSTALLED_KERNEL_TARGET := $(PRODUCT_OUT)/kernel
 endif
 
+ifneq ($(strip $(BOARD_KERNEL_SEPARATED_DT)),true)
 ifneq ($(TARGET_KERNEL_APPEND_DTB), true)
 $(info Using DTB Image)
 INSTALLED_DTBIMAGE_TARGET := $(PRODUCT_OUT)/dtb.img
+endif
 endif
 
 TARGET_KERNEL_ARCH := $(strip $(TARGET_KERNEL_ARCH))
@@ -207,6 +209,25 @@ KERNEL_MODULES_INSTALL ?= system
 KERNEL_MODULES_OUT ?= $(PRODUCT_OUT)/$(KERNEL_MODULES_INSTALL)/lib/modules
 TARGET_PREBUILT_KERNEL := $(TARGET_PREBUILT_INT_KERNEL)
 
+ifneq ($(TARGET_KERNEL_RECOVERY_CONFIG),)
+ifeq ($(TARGET_PREBUILT_RECOVERY_KERNEL),)
+ifneq ($(BOARD_USES_RECOVERY_AS_BOOT),true)
+RECOVERY_KERNEL_DEFCONFIG := $(TARGET_KERNEL_RECOVERY_CONFIG)
+ifeq ($(shell echo $(RECOVERY_KERNEL_DEFCONFIG) | grep vendor),)
+ifneq (,$(wildcard $(TARGET_KERNEL_SOURCE)/arch/$(KERNEL_ARCH)/configs/vendor/$(RECOVERY_KERNEL_DEFCONFIG)))
+RECOVERY_KERNEL_DEFCONFIG := vendor/$(RECOVERY_KERNEL_DEFCONFIG)
+endif
+endif
+RECOVERY_KERNEL_OUT := $(TARGET_OUT_INTERMEDIATES)/recovery-kernel/$(TARGET_KERNEL)
+RECOVERY_KERNEL_MODULES_OUT := $(RECOVERY_KERNEL_OUT)/modules
+RECOVERY_KERNEL_HEADERS_INSTALL := $(RECOVERY_KERNEL_OUT)/usr
+RECOVERY_KERNEL_HAS_MODULES := $(if $(shell grep "=m" $(TARGET_KERNEL_SOURCE)/arch/$(KERNEL_ARCH)/configs/$(RECOVERY_KERNEL_DEFCONFIG)),true,false)
+RECOVERY_TARGET_PREBUILT_INT_KERNEL := $(RECOVERY_KERNEL_OUT)/arch/$(KERNEL_ARCH)/boot/$(notdir $(TARGET_PREBUILT_INT_KERNEL))
+INSTALLED_RECOVERY_KERNEL_TARGET ?= $(PRODUCT_OUT)/recovery_kernel
+endif
+endif
+endif
+
 endif
 endif
 
@@ -288,6 +309,7 @@ endif
 # $(4): KERNEL_HEADERS_INSTALL directory
 # $(5): HEADERS_INSTALL; If 1, the call would just generate the headers and quit
 # $(6): TARGET_PREBUILT_INT_KERNEL: The location to the kernel's binary format (Image, zImage, and so on)
+# $(7): HAS_MODULES override (optional, defaults to $(MODULES))
 define build-kernel
 	KERNEL_DIR=$(TARGET_KERNEL_SOURCE) \
 	DEFCONFIG=$(1) \
@@ -306,7 +328,7 @@ define build-kernel
 	VENDOR_RAMDISK_KERNEL_MODULES="$(VENDOR_RAMDISK_KERNEL_MODULES)" \
 	TARGET_PRODUCT=$(TARGET_BOARD_PLATFORM) \
 	DTS_VENDOR=$(TARGET_DTS_VENDOR) \
-	HAS_MODULES=$(MODULES) \
+	HAS_MODULES=$(if $(7),$(7),$(MODULES)) \
 	device/qcom/kernelscripts/buildkernel.sh \
 	$(cc) \
 	$(real_cc) \
@@ -349,8 +371,25 @@ $(RTIC_DTB): $(INSTALLED_KERNEL_TARGET)
 	$(DTC) -O dtb -o $(RTIC_DTB) -b 1 $(DTC_FLAGS) $(KERNEL_SYMLINK)/rtic_mp.dts || \
 	touch $(RTIC_DTB)
 
+ifneq ($(strip $(BOARD_KERNEL_SEPARATED_DT)),true)
 # Creating a dtb.img once the kernel is compiled if TARGET_KERNEL_APPEND_DTB is set to be false
 $(INSTALLED_DTBIMAGE_TARGET): $(INSTALLED_KERNEL_TARGET) $(RTIC_DTB)
 	cat $(shell find $(KERNEL_OUT)/arch/$(KERNEL_ARCH)/boot/dts -type f -name "*.dtb" | sort) > $@
+endif
+
+ifneq ($(RECOVERY_TARGET_PREBUILT_INT_KERNEL),)
+$(RECOVERY_KERNEL_OUT):
+	mkdir -p $(RECOVERY_KERNEL_OUT)
+
+$(RECOVERY_TARGET_PREBUILT_INT_KERNEL): $(RECOVERY_KERNEL_OUT) $(DTC) $(DEPMOD)
+	echo "Building the requested recovery kernel.."; \
+	$(call build-kernel,$(RECOVERY_KERNEL_DEFCONFIG),$(RECOVERY_KERNEL_OUT),$(RECOVERY_KERNEL_MODULES_OUT),$(RECOVERY_KERNEL_HEADERS_INSTALL),0,$(RECOVERY_TARGET_PREBUILT_INT_KERNEL),$(RECOVERY_KERNEL_HAS_MODULES))
+
+$(INSTALLED_RECOVERY_KERNEL_TARGET): $(RECOVERY_TARGET_PREBUILT_INT_KERNEL)
+	cp $(RECOVERY_TARGET_PREBUILT_INT_KERNEL) $@
+
+.PHONY: recovery-kernel
+recovery-kernel: $(INSTALLED_RECOVERY_KERNEL_TARGET)
+endif
 
 endif
